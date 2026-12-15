@@ -18,15 +18,15 @@ CL="cl.exe //nologo //utf-8 //EHsc //MD //std:c++17 //O2 //DUNICODE //D_UNICODE 
 
 OCCT_LIBS="TKDESTEP.lib TKXSBase.lib TKDE.lib TKMesh.lib TKBRep.lib TKTopAlgo.lib TKGeomBase.lib TKG2d.lib TKG3d.lib TKMath.lib TKernel.lib TKShHealing.lib TKXCAF.lib TKVCAF.lib TKV3d.lib TKService.lib TKCAF.lib TKLCAF.lib TKCDF.lib TKBO.lib TKPrim.lib TKGeomAlgo.lib"
 
-echo "[1/2] StepThumb.dll (MSVC + OCCT)"
-$CL ../StepThumb.cpp ../step_core.cpp ../step_occt.cpp \
+echo "[1/3] StepThumb.dll (MSVC + OCCT)"
+$CL ../StepThumb.cpp ../step_core.cpp ../step_occt.cpp ../thumb_cache.cpp \
     //LD //Fe:StepThumb.dll \
     //link $OCCT_LIBS ole32.lib user32.lib gdi32.lib shlwapi.lib shell32.lib advapi32.lib propsys.lib //EXPORT:DllGetClassObject //EXPORT:DllCanUnloadNow \
     > dll.log 2>&1 || { tail -25 dll.log; exit 1; }
 grep -E "warning C|error" dll.log | head -5 || true
 
-echo "[2/2] step2png.exe"
-$CL ../step2png.cpp ../step_core.cpp ../step_occt.cpp \
+echo "[2/3] step2png.exe"
+$CL ../step2png.cpp ../step_core.cpp ../step_occt.cpp ../thumb_cache.cpp \
     //Fe:step2png.exe \
     //link $OCCT_LIBS ole32.lib user32.lib gdi32.lib shell32.lib >> dll.log 2>&1 || { tail -20 dll.log; exit 1; }
 

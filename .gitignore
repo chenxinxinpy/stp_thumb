@@ -6,3 +6,7 @@ build_exe/
 build.log
 *.log
 *.png
+
+# 测试产物（夹具与编译中间件都不入库；baseline/*.json 保留作基线记录）
+native/tests/fixtures/
+native/tests/.build/

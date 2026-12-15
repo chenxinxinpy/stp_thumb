@@ -63,3 +63,35 @@ python viewer.py [模型文件]
 - 超大网格（>300 万面）自动跳过边线提取，避免卡顿
 
 **壁厚口径**：STEP 用 OCCT 射线测内壁-外壁间距，标注「射线估算」；STL 无实体拓扑，给「网格近似（低置信度）」。
+
+---
+
+## 资源管理器缩略图（原生扩展 `native/`）
+
+`native/` 是独立的 C++17 组件（不依赖 Python；`fast` 路径连 OCCT 都不依赖）：
+
+| 文件 | 职责 |
+|---|---|
+| `step_core.cpp` | STEP 解析 + 近似网格 + 软件光栅化（自研 **fast** 路径） |
+| `step_occt.cpp` | B-rep 精确三角化（编译时 `USE_OCCT` 打开，**exact** 路径） |
+| `StepThumb.cpp` | `IThumbnailProvider` / `IPreviewHandler` |
+| `thumb_cache.cpp` | 缩略图持久缓存：`%LOCALAPPDATA%\StepThumb\cache\*.thumb` |
+| `stepthumb-pregen.cpp` | 后台预生成：把缩略图写进 Windows 缩略图缓存 |
+| `tests/` | 夹具生成、自测断言、基准工具 |
+
+**引擎开关**（环境变量，进程启动时读取）：
+
+| 值 | 行为 |
+|---|---|
+| `fast`（默认） | 自研解析器，15 MB / 5300 面约 0.15 s |
+| `exact` | OCCT 精确路径（保留完整 B-rep 能力，慢） |
+| `auto` | 先 fast；结果可疑（无面/无三角）时回退 exact |
+
+```bat
+set STEPTHUMB_ENGINE=exact
+rem 改完记得清缓存：dist\清空缩略图缓存.bat
+```
+
+构建与自测：`native\build.bat`（产物含 `StepThumb.dll`、`step2png.exe`、`stepthumb-pregen.exe`、`selftest.exe`），
+然后 `python native\tests\gen_fixtures.py && native\selftest.exe native\tests\fixtures`。
+

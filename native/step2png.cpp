@@ -123,12 +123,15 @@ int wmain(int argc, wchar_t** argv) {
     if (const wchar_t* e = _wgetenv(L"STEPTHUMB_TRIS"))  opt.maxTris = (int)wcstol(e, nullptr, 10);
     if (const wchar_t* e = _wgetenv(L"STEPTHUMB_ANGLE")) opt.angle   = wcstod(e, nullptr);
     opt.solid=solid;
+    opt.holes = true;          // P2：内环挖空
+    opt.assemblies = true;     // P2：装配变换
     step::Mesh mesh;
+    // P4：与 StepThumb.dll 一致，默认走 fast（自研），STEPTHUMB_ENGINE=exact 走 OCCT
     const wchar_t* engine = _wgetenv(L"STEPTHUMB_ENGINE");
-    bool wantNative = (engine && std::wcscmp(engine, L"native")==0);
+    bool wantExact = (engine && (std::wcscmp(engine, L"exact")==0 || std::wcscmp(engine, L"occt")==0));
     bool usedOCCT = false;
 #ifdef USE_OCCT
-    if (!wantNative) usedOCCT = step::buildMeshOCCT(text, opt, mesh);
+    if (wantExact) usedOCCT = step::buildMeshOCCT(text, opt, mesh);
 #endif
     if (!usedOCCT) mesh = step::buildMesh(text,opt);
     if (mesh.empty()) { std::printf("FAIL: no geometry extracted\n"); return 4; }

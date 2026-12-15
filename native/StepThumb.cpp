@@ -25,6 +25,7 @@
 #include <new>
 
 #include "step_core.h"
+#include "thumb_cache.h"
 #ifdef USE_OCCT
 #include "step_occt.h"
 #endif
@@ -58,11 +59,16 @@ static const GUID GUID_IOleWindow            = {0x00000114,0x0000,0x0000,{0xc0,0
 #endif
 
 static HINSTANCE g_hInst = nullptr;
-// 诊断开关：设 STEPTHUMB_ENGINE=native 可强制用自研解析器（排查 OCCT 问题时用）
-static bool g_forceNative = false;
+// 引擎选择（P4）：
+//   0 = fast（默认，自研解析器；26s -> ~0.2s）
+//   1 = exact（OCCT 精确路径，保留完整 B-rep 能力）
+//   2 = auto（先 fast，结果可疑时回退 exact）
+// 环境变量 STEPTHUMB_ENGINE=native|fast|exact|occt|auto 可覆盖
+static int g_engineMode = 0;
 static std::atomic<LONG> g_objects(0);
 static std::atomic<LONG> g_locks(0);
 static SRWLOCK g_cacheLock = SRWLOCK_INIT;
+static std::wstring g_cacheDir;          // 惰性初始化为 %LOCALAPPDATA%\StepThumb\cache
 
 struct CacheEntry {
     std::wstring key;
@@ -78,8 +84,11 @@ extern "C" BOOL WINAPI DllMain(HINSTANCE h, DWORD reason, LPVOID) {
         g_hInst = h;
         DisableThreadLibraryCalls(h);
         wchar_t buf[32]{};
-        if (GetEnvironmentVariableW(L"STEPTHUMB_ENGINE", buf, 32) > 0)
-            g_forceNative = (_wcsicmp(buf, L"native") == 0);
+        if (GetEnvironmentVariableW(L"STEPTHUMB_ENGINE", buf, 32) > 0) {
+            if (_wcsicmp(buf, L"native") == 0 || _wcsicmp(buf, L"fast") == 0) g_engineMode = 0;
+            else if (_wcsicmp(buf, L"exact") == 0 || _wcsicmp(buf, L"occt") == 0) g_engineMode = 1;
+            else if (_wcsicmp(buf, L"auto") == 0) g_engineMode = 2;
+        }
     }
     return TRUE;
 }
@@ -123,8 +132,34 @@ static void putCache(const std::wstring& key, int size, const step::Image& img) 
     ReleaseSRWLockExclusive(&g_cacheLock);
 }
 
-// 解析 + 渲染，绝不抛异常到 COM 边界
-static bool makeImage(const std::string& text, int size, step::Image& img) {
+// 自动超采样倍率（与 step_core.render 的内部规则一致，必须一起写进缓存键）
+static int autoSs(int size) { return (size <= 1200) ? 2 : 1; }
+
+static const std::wstring& cacheDir() {
+    if (g_cacheDir.empty()) g_cacheDir = step::defaultCacheDir();
+    return g_cacheDir;
+}
+
+// 磁盘缓存键：路径 + 修改时间 + 大小 + 输出尺寸 + 超采样 + 引擎
+static uint64_t diskKeyForPath(const std::wstring& path, int size, int ss, step::EngineId eng) {
+    uint64_t mt = 0, sz = 0;
+    WIN32_FILE_ATTRIBUTE_DATA fad{};
+    if (GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fad)) {
+        mt = ((uint64_t)fad.ftLastWriteTime.dwHighDateTime << 32) | fad.ftLastWriteTime.dwLowDateTime;
+        sz = ((uint64_t)fad.nFileSizeHigh << 32) | fad.nFileSizeLow;
+    }
+    return step::cacheKey(path, mt, sz, size, ss, eng);
+}
+
+// 流初始化时没有路径，只能退化成内容哈希（同 contentKey 的思路）
+static uint64_t diskKeyForContent(const std::string& data, int size, int ss, step::EngineId eng) {
+    uint64_t h = 1469598103934665603ull;
+    for (unsigned char c : data) { h ^= c; h *= 1099511628211ull; }
+    return step::cacheKey(L"#content", h, data.size(), size, ss, eng);
+}
+
+// 解析 + 渲染，绝不抛异常到 COM 边界；used 返回实际使用的引擎（写缓存用）
+static bool makeImage(const std::string& text, int size, step::Image& img, step::EngineId& used) {
     try {
         if (text.size() > 64u*1024u*1024u) return false;
         step::Options opt;
@@ -134,13 +169,25 @@ static bool makeImage(const std::string& text, int size, step::Image& img) {
         opt.angle   = (size <= 300) ? 0.45 : (size <= 700 ? 0.30 : 0.22);
         opt.solid = true;                       // 实体着色（与 stl-thumb 观感一致）
         opt.maxLines = std::max(600, std::min(3000, size*5));
+        opt.holes = true;                       // P2：挖掉 FACE_BOUND 内环
+        opt.assemblies = true;                  // P2：应用 MAPPED_ITEM / 装配变换
+        // dllhost 可能并发处理多个文件，单次建网不要把核数吃满
+        opt.threads = (size <= 300) ? 2 : 4;
 
         step::Mesh mesh;
         bool occt = false;
+        const int mode = g_engineMode;
 #ifdef USE_OCCT
-        if (!g_forceNative) occt = step::buildMeshOCCT(text, opt, mesh);
+        if (mode == 1) occt = step::buildMeshOCCT(text, opt, mesh);
 #endif
         if (!occt) mesh = step::buildMesh(text, opt);
+#ifdef USE_OCCT
+        // auto：自研结果可疑（没有面/没有三角）时回退精确路径
+        if (!occt && mode == 2 && (mesh.tris.empty() || mesh.stats.faces == 0)) {
+            if (step::buildMeshOCCT(text, opt, mesh)) occt = true;
+        }
+#endif
+        used = occt ? step::EngineId::Exact : step::EngineId::Fast;
         if (mesh.empty()) return false;
         mesh.normalize();
         // 三角化失败（无有效闭环）时退回线框，避免出现空白图
@@ -249,7 +296,26 @@ public:
             if (!cached(key, size, img)) {
                 std::string text = content_;
                 if (text.empty() && !path_.empty()) step::readFile(path_, text);
-                if (text.empty() || !makeImage(text, size, img)) return E_FAIL;
+                if (text.empty()) return E_FAIL;
+                const int ss = autoSs(size);
+                auto keyFor = [&](step::EngineId eng) {
+                    return !path_.empty() ? diskKeyForPath(path_, size, ss, eng)
+                                          : diskKeyForContent(text, size, ss, eng);
+                };
+                // 先查磁盘缓存：跨进程有效，进程被回收也不丢
+                uint64_t dk = keyFor(g_engineMode == 1 ? step::EngineId::Exact : step::EngineId::Fast);
+                bool diskHit = step::cacheLoad(cacheDir(), dk, img);
+#ifdef USE_OCCT
+                if (!diskHit && g_engineMode == 2) {
+                    dk = keyFor(step::EngineId::Exact);
+                    diskHit = step::cacheLoad(cacheDir(), dk, img);
+                }
+#endif
+                if (!diskHit) {
+                    step::EngineId used = step::EngineId::Fast;
+                    if (!makeImage(text, size, img, used)) return E_FAIL;
+                    step::cacheSave(cacheDir(), keyFor(used), img, ss, used);
+                }
                 putCache(key, size, img);
             }
             HBITMAP hb = makeBitmap(img);
@@ -392,7 +458,21 @@ public:
             if (size > 1024) size = 1024;
             std::string text = content_;
             if (text.empty() && !path_.empty()) step::readFile(path_, text);
-            if (text.empty() || !makeImage(text, size, img_)) return E_FAIL;
+            if (text.empty()) return E_FAIL;
+            // 预览窗格同样先查磁盘缓存（1024px 一次渲染要 100ms 级）
+            const int ss = autoSs(size);
+            auto keyFor = [&](step::EngineId eng) {
+                return !path_.empty() ? diskKeyForPath(path_, size, ss, eng)
+                                      : diskKeyForContent(text, size, ss, eng);
+            };
+            bool hit = step::cacheLoad(cacheDir(),
+                                       keyFor(g_engineMode == 1 ? step::EngineId::Exact
+                                                                : step::EngineId::Fast), img_);
+            if (!hit) {
+                step::EngineId used = step::EngineId::Fast;
+                if (!makeImage(text, size, img_, used)) return E_FAIL;
+                step::cacheSave(cacheDir(), keyFor(used), img_, ss, used);
+            }
             loaded_ = true;
             InvalidateRect(hwnd_, nullptr, TRUE);
             return S_OK;
