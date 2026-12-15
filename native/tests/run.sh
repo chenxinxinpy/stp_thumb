@@ -23,7 +23,7 @@ echo "== [1/5] 生成夹具 =="
 python3 gen_fixtures.py --dir fixtures || exit 1
 
 echo "== [2/5] 编译 selftest / bench_step =="
-$CXX $FLAGS selftest.cpp ../step_core.cpp ../thumb_cache.cpp -o "$OUT/selftest" -lpthread || exit 1
+$CXX $FLAGS selftest.cpp ../step_core.cpp ../thumb_cache.cpp ../mesh_io.cpp ../mesh_query.cpp -o "$OUT/selftest" -lpthread || exit 1
 $CXX $FLAGS bench_step.cpp ../step_core.cpp -o "$OUT/bench_step" -lpthread || exit 1
 
 echo "== [3/5] 功能断言 =="

@@ -25,17 +25,23 @@ $CL ../StepThumb.cpp ../step_core.cpp ../step_occt.cpp ../thumb_cache.cpp \
     > dll.log 2>&1 || { tail -25 dll.log; exit 1; }
 grep -E "warning C|error" dll.log | head -5 || true
 
-echo "[2/3] step2png.exe"
+echo "[2/4] step2png.exe"
 $CL ../step2png.cpp ../step_core.cpp ../step_occt.cpp ../thumb_cache.cpp \
     //Fe:step2png.exe \
     //link $OCCT_LIBS ole32.lib user32.lib gdi32.lib shell32.lib >> dll.log 2>&1 || { tail -20 dll.log; exit 1; }
 
+echo "[3/4] StepViewer.exe (P6 原生查看器，含 OCCT 精确路径)"
+$CL ../StepViewer.cpp ../step_core.cpp ../step_occt.cpp ../mesh_io.cpp ../mesh_query.cpp \
+    //Fe:StepViewer.exe /SUBSYSTEM:WINDOWS \
+    //link $OCCT_LIBS ole32.lib user32.lib gdi32.lib shell32.lib comdlg32.lib opengl32.lib \
+    >> dll.log 2>&1 || { tail -20 dll.log; exit 1; }
+
 # 【新增】回归测试：缩略图串台检查（verify_cache.exe）。
 # 必须在 StepThumb.dll 装进 Program Files 之后才有意义，这里只保证它能编译。
-echo "[3/3] verify_cache.exe（回归测试用）"
+echo "[4/4] verify_cache.exe（回归测试用）"
 $CL ../verify_cache.cpp \
     //Fe:verify_cache.exe \
     //link ole32.lib user32.lib gdi32.lib shlwapi.lib shell32.lib >> dll.log 2>&1 || { tail -20 dll.log; exit 1; }
 
-ls -l StepThumb.dll step2png.exe verify_cache.exe
+ls -l StepThumb.dll step2png.exe StepViewer.exe verify_cache.exe
 echo "[OK] msvc-occt/ 构建完成"

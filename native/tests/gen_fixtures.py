@@ -278,6 +278,27 @@ def gen_holes(path):
     return os.path.getsize(path)
 
 
+def gen_box_stl(path, w=100.0, d=100.0, h=10.0):
+    """闭合长方体（二进制 STL）：用于壁厚/边线/缓存测试。"""
+    import struct
+    x0, y0, z0 = 0.0, 0.0, 0.0
+    x1, y1, z1 = w, d, h
+    v = [(x0, y0, z0), (x1, y0, z0), (x1, y1, z0), (x0, y1, z0),
+         (x0, y0, z1), (x1, y0, z1), (x1, y1, z1), (x0, y1, z1)]
+    faces = [(0, 2, 1), (0, 3, 2), (4, 5, 6), (4, 6, 7),
+             (0, 1, 5), (0, 5, 4), (1, 2, 6), (1, 6, 5),
+             (2, 3, 7), (2, 7, 6), (3, 0, 4), (3, 4, 7)]
+    out = bytearray(b"\0" * 80)
+    out += struct.pack("<I", len(faces))
+    for a, b, c in faces:
+        out += struct.pack("<3f", 0, 0, 0)
+        for k in (a, b, c):
+            out += struct.pack("<3f", *v[k])
+        out += struct.pack("<H", 0)
+    open(path, "wb").write(bytes(out))
+    return len(out)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--dir", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures"))
@@ -292,6 +313,7 @@ def main():
     print("assembly.stp       %6.2f KB" % (gen_assembly(os.path.join(args.dir, "assembly.stp"), "mapped") / 1024))
     print("assembly_cdsr.stp  %6.2f KB" % (gen_assembly(os.path.join(args.dir, "assembly_cdsr.stp"), "cdsr") / 1024))
     print("holes.stp          %6.2f KB" % (gen_holes(os.path.join(args.dir, "holes.stp")) / 1024))
+    print("box.stl            %6.2f KB" % (gen_box_stl(os.path.join(args.dir, "box.stl")) / 1024))
 
 
 if __name__ == "__main__":

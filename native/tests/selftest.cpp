@@ -12,7 +12,10 @@
 // 退出码：0 全通过；1 有失败。
 #include "../step_core.h"
 #include "../thumb_cache.h"
+#include "../mesh_io.h"
+#include "../mesh_query.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <string>
@@ -172,6 +175,58 @@ int main(int argc, char** argv) {
                                                 step::EngineId::Exact);
         check(!step::cacheLoad(dir, missKey, fromDisk), "cacheLoad miss", "");
         check(step::cacheClear(dir) == 1, "cacheClear", "");
+    }
+
+    // ---------------- P6：STL / 网格缓存 / 查询 ----------------
+    {
+        std::printf("[p6 mesh io]\n");
+        step::Mesh box;
+        check(step::loadSTLFile(L"fixtures/box.stl", box), "STL 二进制读取", "");
+        check(box.tris.size() == 12, "STL 三角数 = 12", std::to_string(box.tris.size()));
+        check(std::fabs(box.stats.sx - 100.0) < 0.01 && std::fabs(box.stats.sz - 10.0) < 0.01,
+              "STL 尺寸 100x100x10", std::to_string(box.stats.sx) + "x" + std::to_string(box.stats.sz));
+
+        // 顶点流：每三角 3 顶点 × 6 float
+        std::vector<float> vbo;
+        step::buildVertexStream(box, vbo);
+        check(vbo.size() == box.tris.size() * 18, "顶点流长度", std::to_string(vbo.size()));
+
+        // 缓存往返：float32 会带来 <1e-4 mm 的量化误差
+        const std::wstring dir = L"p6_cache_dir";
+        step::meshCacheClear(dir);
+        const uint64_t key = step::meshCacheKey(L"C:\\m\\box.stl", 42, 684, 1, 0);
+        check(step::meshCacheSave(dir, key, box, 1, 0), "meshCacheSave", "");
+        step::Mesh back;
+        check(step::meshCacheLoad(dir, key, back), "meshCacheLoad", "");
+        bool close = back.tris.size() == box.tris.size();
+        double maxErr = 0;
+        if (close) {
+            for (size_t i = 0; i < back.tris.size(); ++i) {
+                const step::Vec3* A[3] = {&box.tris[i].a, &box.tris[i].b, &box.tris[i].c};
+                const step::Vec3* B[3] = {&back.tris[i].a, &back.tris[i].b, &back.tris[i].c};
+                for (int k = 0; k < 3; ++k) {
+                    maxErr = std::max(maxErr, std::fabs(A[k]->x - B[k]->x));
+                    maxErr = std::max(maxErr, std::fabs(A[k]->y - B[k]->y));
+                    maxErr = std::max(maxErr, std::fabs(A[k]->z - B[k]->z));
+                }
+            }
+        }
+        check(close && maxErr < 1e-3, "缓存往返坐标误差 < 1e-3",
+              std::to_string(maxErr));
+        check(back.stats.sx > 99.0 && back.stats.sz > 9.0, "缓存保留统计", "");
+        step::Mesh junk;
+        check(!step::meshCacheLoad(dir, key + 1, junk), "未命中返回 false", "");
+
+        // 壁厚：100x100x10 的实心块 → 10 mm
+        double wmin = 0;
+        const double wall = step::estimateWallThickness(box, 4000, &wmin);
+        check(std::fabs(wall - 10.0) < 0.6, "壁厚 ≈ 10 mm", std::to_string(wall));
+
+        // 结构边线：长方体 12 条棱（90° > 25°）
+        const auto edges = step::buildFeatureEdges(box, 25.0);
+        check(edges.size() == 12, "结构边线 = 12", std::to_string(edges.size()));
+        check(step::buildFeatureEdges(box, 25.0, 4).empty(), "超上限跳过边线提取", "");
+        check(step::meshCacheClear(dir) == 1, "meshCacheClear", "");
     }
 
     // ---------------- 并行确定性 ----------------

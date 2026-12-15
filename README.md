@@ -4,14 +4,23 @@
 
 ## 运行
 
+原生版（推荐，单文件 0.39 MB，无需 Python）：
+
+```bat
+native\build.bat            rem 生成 StepViewer.exe
+StepViewer.exe 模型.stp      rem 或直接双击后按 O 打开
+```
+
+Python 版（保留作为回退/二次开发参考）：
+
 ```bash
 pip install PySide6 numpy trimesh cadquery-ocp vispy
 python viewer.py [模型文件]
 ```
 
-也可把模型文件直接拖到窗口。
+两者都可把模型文件直接拖到窗口。
 
-## 架构
+## 架构（Python 版）
 
 | 文件 | 职责 |
 |---|---|
@@ -65,6 +74,23 @@ python viewer.py [模型文件]
 **壁厚口径**：STEP 用 OCCT 射线测内壁-外壁间距，标注「射线估算」；STL 无实体拓扑，给「网格近似（低置信度）」。
 
 ---
+
+## 原生查看器 `StepViewer.exe`
+
+复用 `native/` 的解析与三角化，OpenGL 渲染，功能与 Python 版对齐：
+
+| 按键 | 功能 |
+|---|---|
+| O | 打开文件（也支持拖拽） |
+| C | 换色（蓝/橙/绿/粉） |
+| 1-4 | 精度档：低 / 中（默认）/ 高 / 超高(≈0.1mm) |
+| F / R / E / W | 适配视图 / 重载(忽略缓存) / 结构边线 / 壁厚估算 |
+| X | 切换引擎 fast ⇄ exact(OCCT) |
+
+命令行：`StepViewer.exe 模型.stp [--exact|--fast] [--tier 1-4]`
+
+三角化缓存在 `%LOCALAPPDATA%\StepThumb\mesh\`（float32，键含档位与引擎），
+大模型二次打开走缓存而不是重算。体积与验收数据见 `docs/P6-原生查看器-验收报告.md`。
 
 ## 资源管理器缩略图（原生扩展 `native/`）
 

@@ -113,6 +113,41 @@ static bool extract(int id, const std::wstring& path) {
     return writeFile(path, p, sz);
 }
 
+// P6：给原生查看器建/删开始菜单快捷方式（失败不影响安装）
+static std::wstring startMenuLink() {
+    wchar_t dir[MAX_PATH]{};
+    if (FAILED(SHGetFolderPathW(nullptr, CSIDL_PROGRAMS, nullptr, 0, dir))) return std::wstring();
+    return std::wstring(dir) + L"\\STP Viewer.lnk";
+}
+
+static bool createStartMenuShortcut(const std::wstring& exe) {
+    const std::wstring lnk = startMenuLink();
+    if (lnk.empty()) return false;
+    bool ok = false;
+    if (SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) {
+        IShellLinkW* sl = nullptr;
+        if (SUCCEEDED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER,
+                                       IID_IShellLinkW, (void**)&sl)) && sl) {
+            sl->SetPath(exe.c_str());
+            sl->SetDescription(L"STEP/STP/STL \u4e09\u7ef4\u67e5\u770b\u5668");
+            sl->SetIconLocation(exe.c_str(), 0);
+            IPersistFile* pf = nullptr;
+            if (SUCCEEDED(sl->QueryInterface(IID_IPersistFile, (void**)&pf)) && pf) {
+                ok = SUCCEEDED(pf->Save(lnk.c_str(), TRUE));
+                pf->Release();
+            }
+            sl->Release();
+        }
+        CoUninitialize();
+    }
+    return ok;
+}
+
+static void removeStartMenuShortcut() {
+    const std::wstring lnk = startMenuLink();
+    if (!lnk.empty()) DeleteFileW(lnk.c_str());
+}
+
 static bool getStr(HKEY root, const std::wstring& sub, const wchar_t* name, std::wstring& out) {
     HKEY k = nullptr;
     if (RegOpenKeyExW(root, sub.c_str(), 0, KEY_READ, &k) != ERROR_SUCCESS) return false;
@@ -210,6 +245,9 @@ static int doInstall() {
     const std::wstring self = g_dir + L"\\StepThumbSetup.exe";
     if (!extract(101, dll)) { logErr(L"内嵌 DLL 提取失败"); return 7; }
     if (!extract(102, cli)) { logErr(L"内嵌 CLI 提取失败"); return 8; }
+    // P6：原生查看器（替换原 Python/PySide6 版）
+    const std::wstring viewer = g_dir + L"\\StepViewer.exe";
+    const bool hasViewer = extract(103, viewer);
     wchar_t me[MAX_PATH]{};
     GetModuleFileNameW(nullptr, me, MAX_PATH);
     if (_wcsicmp(me, self.c_str()) != 0) CopyFileW(me, self.c_str(), FALSE);
@@ -279,9 +317,11 @@ static int doInstall() {
         }
         fclose(mf);
     }
+    if (hasViewer) createStartMenuShortcut(viewer);
     notifyShell();
     std::wstring msg = L"安装完成。\n\n安装目录：" + g_dir +
         L"\n已注册 .stp / .step 的缩略图与预览窗格（全机 HKLM）。\n" +
+        (hasViewer ? L"开始菜单已添加「STP Viewer」（" + viewer + L"）。\n" : L"") +
         L"若图标未立即变化，请重启资源管理器或注销后重新登录。";
     log(msg);
     std::wprintf(L"随附运行时 %d 个 DLL；注册表条目 %zu 条，清单：%s\\install-manifest.txt\n",
@@ -349,6 +389,7 @@ static int doUninstall() {
     delTree(HKEY_LOCAL_MACHINE, cls + L"StepThumb.step");
     delTree(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\PreviewHandlers\\" + std::wstring(PREVIEW_CLSID));
     delTree(HKEY_LOCAL_MACHINE, APP_SUB);
+    removeStartMenuShortcut();
     notifyShell();
 
     // 从 Temp 启动清理副本，删除整个安装目录（含占用中的自身）
