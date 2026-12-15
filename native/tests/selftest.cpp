@@ -88,7 +88,11 @@ int main(int argc, char** argv) {
                     m.stats.loops, m.tris.size());
         check(m.stats.faces == 5300, "faces==5300", std::to_string(m.stats.faces));
         check(!m.tris.empty(), "mesh not empty", std::to_string(m.tris.size()) + " tris");
-        check(m.tris.size() <= 30000, "tris<=budget", std::to_string(m.tris.size()));
+        // 预算已改成"软目标"：超了只降曲线离散密度，不再删三角。
+        // 这里守住真正重要的不变量：每个面都出了三角（不丢面=不留洞）。
+        check(m.stats.facesDrawn == m.stats.faces, "every face tessellated",
+              std::to_string(m.stats.facesDrawn) + "/" + std::to_string(m.stats.faces));
+        check(m.tris.size() <= 30000 * 2, "tris<=2x soft budget", std::to_string(m.tris.size()));
         check(std::fabs(m.stats.sx - 874.0) < 1.0 && std::fabs(m.stats.sy - 682.0) < 1.0,
               "bbox 874x682", std::to_string(m.stats.sx) + "x" + std::to_string(m.stats.sy));
         check(bs.parsedEntities > 0 && bs.parsedEntities < m.stats.entities,

@@ -118,7 +118,8 @@ int wmain(int argc, wchar_t** argv) {
     if (!step::readFile(argv[1],text)) { std::printf("FAIL: cannot read input\n"); return 3; }
     step::Options opt;
     // 与 StepThumb.dll 保持一致的按尺寸分档，便于用 CLI 复现缩略图/预览效果
-    opt.maxTris = (size <= 300) ? 30000 : (size <= 700 ? 70000 : 150000);
+    // 与 StepThumb.dll 保持一致（护栏式预算：超了只降 arc，不删三角）
+    opt.maxTris = (size <= 300) ? 800000 : (size <= 700 ? 1500000 : 2000000);
     opt.angle   = (size <= 300) ? 0.45 : (size <= 700 ? 0.30 : 0.22);
     if (const wchar_t* e = _wgetenv(L"STEPTHUMB_TRIS"))  opt.maxTris = (int)wcstol(e, nullptr, 10);
     if (const wchar_t* e = _wgetenv(L"STEPTHUMB_ANGLE")) opt.angle   = wcstod(e, nullptr);

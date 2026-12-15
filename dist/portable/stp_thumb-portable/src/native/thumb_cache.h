@@ -11,7 +11,8 @@
 namespace step {
 
 // 引擎版本号：改了渲染/解析算法就 +1，旧缓存自动失效
-static const uint32_t kThumbCacheVersion = 1;
+// v2: 修复"缩略图碎屑/破洞"（去掉三角抽稀与面抽样），旧缓存必须失效
+static const uint32_t kThumbCacheVersion = 2;
 
 enum class EngineId : uint32_t { Fast = 0, Exact = 1 };
 

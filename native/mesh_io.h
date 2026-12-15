@@ -16,7 +16,8 @@ bool loadSTLFile(const std::wstring& path, Mesh& out);
 
 // ---------------------------------------------------------------- 缓存
 // 键：路径 + 修改时间 + 大小 + 精度档 + 引擎 + 版本号（改算法就 +1，旧缓存自动失效）
-static const unsigned kMeshCacheVersion = 1;
+// v2: 建网不再抽样/抽稀（修复破面），网格内容与 v1 不同
+static const unsigned kMeshCacheVersion = 2;
 uint64_t meshCacheKey(const std::wstring& path, uint64_t mtime, uint64_t size,
                       int tier, int engine);
 

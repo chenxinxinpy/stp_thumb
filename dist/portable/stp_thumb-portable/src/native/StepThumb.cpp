@@ -165,7 +165,9 @@ static bool makeImage(const std::string& text, int size, step::Image& img, step:
         step::Options opt;
         // 三角上限/角度偏差按输出尺寸分档：缩略图 256 用 30k 已经肉眼看不出折面，
         // 预览窗格（~900px）给到 15 万才能撑住大图细节。
-        opt.maxTris = (size <= 300) ? 30000 : (size <= 700 ? 70000 : 150000);
+        // 三角预算只当内存/时间护栏，超了降曲线密度重建一次，绝不再删三角（删了就是破面）。
+        // 实测 5300 面 / 15.9 万三角在 256px 下只多 ~20ms 渲染，所以护栏给得比旧版宽松得多。
+        opt.maxTris = (size <= 300) ? 800000 : (size <= 700 ? 1500000 : 2000000);
         opt.angle   = (size <= 300) ? 0.45 : (size <= 700 ? 0.30 : 0.22);
         opt.solid = true;                       // 实体着色（与 stl-thumb 观感一致）
         opt.maxLines = std::max(600, std::min(3000, size*5));

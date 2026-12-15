@@ -878,13 +878,38 @@ static std::vector<Tri> polygonTris(std::vector<Vec3> pts, int maxPts = 72, bool
             ear = true;
             break;
         }
-        if (!ear) break;
+        if (!ear) {
+            // 耳朵切不动（投影后自交/退化）。旧实现直接 break，把这个面剩下的
+            // 区域整块丢掉 —— 面一多就是"碎屑状"的洞。这里改成把剩余环扇形补齐：
+            // 宁可少量重叠（不透明 z-buffer 下重叠不可见），也不要在面上留洞。
+            for (size_t k = 1; k + 1 < idx.size(); ++k) {
+                Tri t{pts[idx[0]], pts[idx[k]], pts[idx[k + 1]]};
+                if (validTri(t)) out.push_back(t);
+            }
+            idx.clear();
+            break;
+        }
     }
     if (idx.size() == 3) {
         Tri t{pts[idx[0]],pts[idx[1]],pts[idx[2]]};
         if (validTri(t)) out.push_back(t);
     }
     return out.empty() ? fanTris(pts) : out;
+}
+
+// Newell 面积（用于在没有 FACE_OUTER_BOUND 时按大小挑外环）
+static double loopArea(const std::vector<Vec3>& pts) {
+    const size_t n = pts.size();
+    if (n < 3) return 0.0;
+    double ax = 0, ay = 0, az = 0;
+    for (size_t i = 0; i < n; ++i) {
+        const Vec3& p = pts[i];
+        const Vec3& q = pts[(i + 1) % n];
+        ax += (p.y - q.y) * (p.z + q.z);
+        ay += (p.z - q.z) * (p.x + q.x);
+        az += (p.x - q.x) * (p.y + q.y);
+    }
+    return 0.5 * std::sqrt(ax * ax + ay * ay + az * az);
 }
 
 static KindRef surfaceKind(const Entities& e, Args a) {
@@ -1069,6 +1094,7 @@ struct Emit {
     std::vector<Line> lines;
     size_t loops = 0;
     size_t inner = 0;
+    size_t drawn = 0;
 };
 
 static void emitFace(const Entities& e, int fid, int arc_n, const Xform& T, bool solid,
@@ -1088,7 +1114,24 @@ static void emitFace(const Entities& e, int fid, int arc_n, const Xform& T, bool
         if (kEq(bk, "FACE_OUTER_BOUND")) { if (outerLoop < 0) outerLoop = lid; }
         else if (kEq(bk, "FACE_BOUND")) innerLoops.push_back(lid);
     }
-    if (outerLoop < 0) return;
+    if (outerLoop < 0) {
+        // 有些导出器把外环也标成 FACE_BOUND（没有 FACE_OUTER_BOUND）。
+        // 旧实现直接 return，整个面就没了 —— 在大模型上看就是"面片之间的空洞"。
+        // 这里按环面积挑最大的当外环，其余仍按内孔处理。
+        if (innerLoops.empty()) return;
+        int best = -1;
+        double bestA = -1.0;
+        for (int lid : innerLoops) {
+            std::vector<Vec3> lp;
+            std::vector<std::vector<Vec3>> ls;
+            if (!loopData(e, lid, 2, lp, ls)) continue;
+            const double a = loopArea(lp);
+            if (a > bestA) { bestA = a; best = lid; }
+        }
+        if (best < 0) return;
+        outerLoop = best;
+        innerLoops.erase(std::remove(innerLoops.begin(), innerLoops.end(), best), innerLoops.end());
+    }
 
     std::vector<Vec3> pts;
     std::vector<std::vector<Vec3>> segs;
@@ -1119,22 +1162,14 @@ static void emitFace(const Entities& e, int fid, int arc_n, const Xform& T, bool
         // 顶点保留真实 3D 坐标，由 z-buffer 插值出曲率。有内孔时先桥接再耳切。
         std::vector<Tri> t = holes.empty() ? polygonTris(pts, 48)
                                            : polygonTrisWithHoles(pts, holes);
+        if (!t.empty()) ++out.drawn;
         smoothNormals(t);
         out.tris.insert(out.tris.end(), t.begin(), t.end());
     } else if (kEq(surf, "PLANE") && pts.size() <= 80) {
         std::vector<Tri> t = polygonTris(pts);
+        if (!t.empty()) ++out.drawn;
         out.tris.insert(out.tris.end(), t.begin(), t.end());
     }
-}
-
-// 均匀抽稀到预算：保证截断不再只留模型的前一小块
-static void decimateTris(std::vector<Tri>& v, size_t budget) {
-    if (budget == 0 || v.size() <= budget) return;
-    std::vector<Tri> out;
-    out.reserve(budget);
-    const double step = (double)v.size() / (double)budget;
-    for (size_t i = 0; i < budget; ++i) out.push_back(v[(size_t)(i * step)]);
-    v.swap(out);
 }
 
 // 递归收集 item（实体 / 壳）下的所有面
@@ -1262,43 +1297,60 @@ static Mesh buildMeshImpl(const std::string& text, const Options& opt, BuildStat
     mesh.stats.assembly = !links.empty();
     mesh.stats.instances = instCount ? instCount : (tasks.empty() ? 0 : 1);
 
-    // 6) 大面积模型做等距抽样：把预算铺到整个零件上（P3）
-    //    目标面数按「预算 / 每面平均三角数」估算（每面 24 个三角是实测均值），
-    //    缩略图 30k 预算约等于 1250 个面，预览 150k 预算则基本不抽样。
-    std::vector<FaceTask> picked;
-    const size_t targetFaces = (size_t)std::max(256, opt.maxTris / 24);
-    const size_t stride = tasks.size() > targetFaces
-                              ? (tasks.size() + targetFaces - 1) / targetFaces : 1;
-    picked.reserve(tasks.size() / stride + 1);
-    for (size_t i = 0; i < tasks.size(); i += stride) picked.push_back(tasks[i]);
-
-    // 7) 面级并行（无全局状态；合并按任务序，结果与单线程逐字节一致）
+    // 6) 建网：所有面全建，绝不按步长抽样面或三角。
+    //    旧实现（P3）为了压预算做了两层抽样：先按 stride 跳面、再把三角按
+    //    等距抽稀，结果相邻三角不共边、整片整片地丢面，缩略图呈"碎屑/破洞"
+    //    状（5300 面的件只剩 1/5 的面）。三角数改用"曲线离散密度"控制：
+    //    超预算时先按比例降 arc 重建一次，仍超就按实际数量交付（宁可多几万
+    //    三角也不破坏网格连续）。
     unsigned hw = std::thread::hardware_concurrency();
     if (hw == 0) hw = 4;
     unsigned nt = opt.threads > 0 ? (unsigned)opt.threads : std::min(4u, hw);
-    if (picked.size() < 400) nt = 1;
-    std::vector<Emit> perTask(picked.size());
-    auto work = [&](unsigned t) {
-        for (size_t i = t; i < picked.size(); i += nt)
-            emitFace(e, picked[i].face, opt.arc, picked[i].T, opt.solid, opt.holes, perTask[i]);
-    };
-    if (nt <= 1) {
-        work(0);
-    } else {
-        std::vector<std::thread> th;
-        th.reserve(nt);
-        for (unsigned t = 1; t < nt; ++t) th.emplace_back(work, t);
-        work(0);
-        for (auto& t : th) t.join();
-    }
-    for (auto& p : perTask) {
-        mesh.tris.insert(mesh.tris.end(), p.tris.begin(), p.tris.end());
-        mesh.lines.insert(mesh.lines.end(), p.lines.begin(), p.lines.end());
-        mesh.stats.loops += p.loops;
-        mesh.stats.innerBounds += p.inner;
-    }
+    if (tasks.size() < 400) nt = 1;
 
-    decimateTris(mesh.tris, (size_t)opt.maxTris);
+    auto buildAll = [&](int arcN) {
+        mesh.tris.clear();
+        mesh.lines.clear();
+        mesh.stats.loops = 0;
+        mesh.stats.innerBounds = 0;
+        mesh.stats.facesDrawn = 0;
+        std::vector<Emit> perTask(tasks.size());
+        auto work = [&](unsigned t) {
+            for (size_t i = t; i < tasks.size(); i += nt)
+                emitFace(e, tasks[i].face, arcN, tasks[i].T, opt.solid, opt.holes, perTask[i]);
+        };
+        if (nt <= 1) {
+            work(0);
+        } else {
+            std::vector<std::thread> th;
+            th.reserve(nt);
+            for (unsigned t = 1; t < nt; ++t) th.emplace_back(work, t);
+            work(0);
+            for (auto& t : th) t.join();
+        }
+        for (auto& p : perTask) {
+            mesh.tris.insert(mesh.tris.end(), p.tris.begin(), p.tris.end());
+            mesh.lines.insert(mesh.lines.end(), p.lines.begin(), p.lines.end());
+            mesh.stats.loops += p.loops;
+            mesh.stats.innerBounds += p.inner;
+            mesh.stats.facesDrawn += p.drawn;
+        }
+    };
+
+    const size_t budget = (size_t)std::max(0, opt.maxTris);
+    int arcN = std::max(2, opt.arc);
+    buildAll(arcN);
+    // 预算只当"内存/时间护栏"用：实测重建一次要 20-100ms，而 256px 下
+    // 45 万三角只多 60ms 渲染，所以只在真的爆炸（超护栏）时才降 arc 重建。
+    if (budget && mesh.tris.size() > budget && arcN > 2) {
+        // 三角数大致随每条边的采样点数线性变化，按比例反推一次即可
+        const double k = (double)budget / (double)mesh.tris.size();
+        int a2 = (int)std::floor((double)arcN * k);
+        if (a2 < 2) a2 = 2;
+        if (a2 > arcN - 1) a2 = arcN - 1;
+        arcN = a2;
+        buildAll(arcN);
+    }
     mesh.lines = thinLines(std::move(mesh.lines), opt.maxLines);
     if (bst) {
         bst->parseMs = std::chrono::duration<double, std::milli>(t1 - t0).count();

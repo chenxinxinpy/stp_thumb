@@ -31,6 +31,7 @@ struct Stats {
     size_t instances = 0;       // 装配实例数量（P2；非装配件为 1）
     bool assembly = false;      // 是否识别到装配结构（P2）
     double sx = 0.0, sy = 0.0, sz = 0.0;   // 原始包围盒尺寸 (mm)
+    size_t facesDrawn = 0;      // 真正出了三角的面数；应等于 faces（否则就是丢面=破洞）
 };
 
 struct Options {
