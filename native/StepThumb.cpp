@@ -606,3 +606,121 @@ extern "C" ST_EXPORT HRESULT STDMETHODCALLTYPE DllGetClassObject(REFCLSID rclsid
 extern "C" ST_EXPORT HRESULT STDMETHODCALLTYPE DllCanUnloadNow() {
     return (g_objects.load() == 0 && g_locks.load() == 0) ? S_OK : S_FALSE;
 }
+
+// ------------------------------------------------------- 自注册（regsvr32 用）
+// 便携包不跑安装器，直接用系统自带 regsvr32 注册/反注册本 DLL。
+// 写入的键与安装器（Setup.cpp doInstall）完全一致，二者可互相覆盖/卸载。
+// 目标位置是 HKLM，需要管理员权限；regsvr32 由管理员命令行启动即可。
+extern "C" void WINAPI SHChangeNotify(LONG wEventId, UINT uFlags, const void* item1, const void* item2);
+
+static const wchar_t* RS_THUMB   = L"{7C3A9E21-4F58-4B0A-9C71-2D6E8B5F1A30}";
+static const wchar_t* RS_PREVIEW = L"{7C3A9E21-4F58-4B0A-9C71-2D6E8B5F1A31}";
+static const wchar_t* RS_IID_THUMB   = L"{e357fccd-a995-4576-b01f-234630154e96}";
+static const wchar_t* RS_IID_PREVIEW = L"{8895b1c6-b41f-4c1c-a562-0d564250836f}";
+// 64 位 prevhost.exe surrogate（同 MSDN: How to Register a Preview Handler）
+static const wchar_t* RS_APPID = L"{6d2b5079-2f0b-48dd-ab7f-97cec514d30b}";
+static const wchar_t* RS_CLASSES = L"SOFTWARE\\Classes\\";
+
+static LONG rsGet(const std::wstring& sub, const wchar_t* name, std::wstring& out) {
+    HKEY k = nullptr;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, sub.c_str(), 0, KEY_READ | KEY_WOW64_64KEY, &k)
+        != ERROR_SUCCESS) return ERROR_FILE_NOT_FOUND;
+    wchar_t buf[2048]{};
+    DWORD sz = sizeof(buf), type = 0;
+    LONG r = RegQueryValueExW(k, name, nullptr, &type, (BYTE*)buf, &sz);
+    RegCloseKey(k);
+    if (r != ERROR_SUCCESS || (type != REG_SZ && type != REG_EXPAND_SZ)) return r;
+    out = buf;
+    return ERROR_SUCCESS;
+}
+
+static LONG rsSet(const std::wstring& sub, const wchar_t* name, const std::wstring& val) {
+    HKEY k = nullptr;
+    LONG r = RegCreateKeyExW(HKEY_LOCAL_MACHINE, sub.c_str(), 0, nullptr, REG_OPTION_NON_VOLATILE,
+                             KEY_SET_VALUE | KEY_WOW64_64KEY, nullptr, &k, nullptr);
+    if (r != ERROR_SUCCESS) return r;
+    r = RegSetValueExW(k, name, 0, REG_SZ, (const BYTE*)val.c_str(),
+                       (DWORD)((val.size() + 1) * sizeof(wchar_t)));
+    RegCloseKey(k);
+    return r;
+}
+
+// 卸载时只删自己写的值；默认值已被别的程序接管则保留
+static bool rsOurs(const std::wstring& sub, const wchar_t* expected) {
+    std::wstring cur;
+    if (rsGet(sub, nullptr, cur) != ERROR_SUCCESS) return true;
+    return cur.empty() || _wcsicmp(cur.c_str(), expected) == 0;
+}
+
+static HRESULT rsApply(bool install) {
+    if (!g_hInst) return E_UNEXPECTED;      // 没有模块句柄就无法确定要登记的 DLL 路径
+    wchar_t me[MAX_PATH]{};
+    if (!GetModuleFileNameW(g_hInst, me, MAX_PATH)) return HRESULT_FROM_WIN32(GetLastError());
+    const std::wstring dll = me;
+
+    LONG err = ERROR_SUCCESS;
+    auto put = [&](const std::wstring& sub, const wchar_t* name, const std::wstring& val) {
+        if (err != ERROR_SUCCESS) return;
+        LONG r = rsSet(sub, name, val);
+        if (r != ERROR_SUCCESS) err = r;
+    };
+    auto delIfOurs = [&](const std::wstring& sub, const wchar_t* expected) {
+        if (rsOurs(sub, expected)) RegDeleteTreeW(HKEY_LOCAL_MACHINE, sub.c_str());
+    };
+
+    const std::wstring cls = RS_CLASSES;
+    const std::wstring sfa = cls + L"SystemFileAssociations\\";
+    const wchar_t* exts[2] = { L".stp", L".step" };
+
+    if (install) {
+        // 1) 扩展名直挂 + SystemFileAssociations（不动已有 ProgID / 打开方式）
+        for (int i = 0; i < 2; ++i) {
+            const std::wstring e = exts[i];
+            put(cls + e + L"\\shellex\\" + RS_IID_THUMB, nullptr, RS_THUMB);
+            put(sfa + e + L"\\shellex\\" + RS_IID_THUMB, nullptr, RS_THUMB);
+            put(cls + e + L"\\shellex\\" + RS_IID_PREVIEW, nullptr, RS_PREVIEW);
+            put(sfa + e + L"\\shellex\\" + RS_IID_PREVIEW, nullptr, RS_PREVIEW);
+        }
+        // 2) 独立 ProgID 兜底（不设为 .stp 默认值，避免改变双击打开方式）
+        put(cls + L"StepThumb.step\\shellex\\" + RS_IID_THUMB, nullptr, RS_THUMB);
+        put(cls + L"StepThumb.step\\shellex\\" + RS_IID_PREVIEW, nullptr, RS_PREVIEW);
+        // 3) COM 类注册
+        put(cls + L"CLSID\\" + RS_THUMB, nullptr, L"StepThumb STEP Thumbnail Provider");
+        put(cls + L"CLSID\\" + RS_THUMB + L"\\InprocServer32", nullptr, dll);
+        put(cls + L"CLSID\\" + RS_THUMB + L"\\InprocServer32", L"ThreadingModel", L"Apartment");
+        put(cls + L"CLSID\\" + RS_PREVIEW, nullptr, L"StepThumb STEP Preview Handler");
+        put(cls + L"CLSID\\" + RS_PREVIEW, L"AppID", RS_APPID);
+        put(cls + L"CLSID\\" + RS_PREVIEW + L"\\InprocServer32", nullptr, dll);
+        put(cls + L"CLSID\\" + RS_PREVIEW + L"\\InprocServer32", L"ThreadingModel", L"Apartment");
+        // 4) 预览窗格清单
+        put(L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\PreviewHandlers\\" + std::wstring(RS_PREVIEW),
+            nullptr, L"StepThumb STEP Preview Handler");
+    } else {
+        for (int i = 0; i < 2; ++i) {
+            const std::wstring e = exts[i];
+            delIfOurs(cls + e + L"\\shellex\\" + RS_IID_THUMB, RS_THUMB);
+            delIfOurs(sfa + e + L"\\shellex\\" + RS_IID_THUMB, RS_THUMB);
+            delIfOurs(cls + e + L"\\shellex\\" + RS_IID_PREVIEW, RS_PREVIEW);
+            delIfOurs(sfa + e + L"\\shellex\\" + RS_IID_PREVIEW, RS_PREVIEW);
+        }
+        RegDeleteTreeW(HKEY_LOCAL_MACHINE, (cls + L"CLSID\\" + RS_THUMB).c_str());
+        RegDeleteTreeW(HKEY_LOCAL_MACHINE, (cls + L"CLSID\\" + RS_PREVIEW).c_str());
+        RegDeleteTreeW(HKEY_LOCAL_MACHINE, (cls + L"StepThumb.step").c_str());
+        RegDeleteTreeW(HKEY_LOCAL_MACHINE,
+            (L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\PreviewHandlers\\" +
+             std::wstring(RS_PREVIEW)).c_str());
+    }
+
+    if (err != ERROR_SUCCESS) return HRESULT_FROM_WIN32(err);
+    SHChangeNotify(0x08000000L /*SHCNE_ASSOCCHANGED*/, 0 /*SHCNF_IDLIST*/, nullptr, nullptr);
+    return S_OK;
+}
+
+// MSVC 构建用链接器 /EXPORT 导出（见 build.bat），MinGW/zig 走 __declspec(dllexport)
+extern "C" ST_EXPORT HRESULT STDMETHODCALLTYPE DllRegisterServer() {
+    return rsApply(true);
+}
+
+extern "C" ST_EXPORT HRESULT STDMETHODCALLTYPE DllUnregisterServer() {
+    return rsApply(false);
+}

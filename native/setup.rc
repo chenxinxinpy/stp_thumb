@@ -1,4 +1,6 @@
 // 把编译好的 DLL 与 CLI 内嵌进安装器，实现单文件、零外部依赖交付
-101 RCDATA "msvc-occt\\StepThumb.dll"
-102 RCDATA "msvc-occt\\step2png.exe"
-103 RCDATA "msvc-occt\\StepViewer.exe"
+// 注意：这里的路径相对「本 rc 文件」解析。build.bat 会先把本文件复制到产物目录
+// 再编译，所以默认目录下必须已经存在同名产物（build.bat / build-zig.sh 会生成）。
+101 RCDATA "StepThumb.dll"
+102 RCDATA "step2png.exe"
+103 RCDATA "StepViewer.exe"

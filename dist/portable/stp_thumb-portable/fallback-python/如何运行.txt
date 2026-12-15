@@ -1,0 +1,11 @@
+﻿这是 P6 之前的 Python 查看器（PySide6 + VisPy + OCP），仅在原生 StepViewer.exe 无法运行时作为回退。
+
+用法（需要联网装依赖）：
+
+    python -m pip install numpy vispy PySide6 trimesh cadquery-ocp
+    python viewer.py
+
+说明：
+1. 依赖较重（cadquery-ocp 约 200 MB），首次运行需要建 OCP 缓存，STEP 首次加载可能很慢；有磁盘缓存后第二次会快。
+2. 本目录的代码原样来自仓库，未针对本测试包做任何修改，也未在 Windows 上验证。
+3. 主路径仍然是 ..\bin\StepViewer.exe（原生、无依赖、1 个体积 393 KB 的文件）。

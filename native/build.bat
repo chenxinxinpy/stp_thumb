@@ -45,7 +45,9 @@ echo [2/12] thumb_cache.obj
 cl %CLFLAGS% /c thumb_cache.cpp "/Fo!OUTABS!\thumb_cache.obj" || goto :fail
 
 echo [3/12] StepThumb.dll
-cl %CLFLAGS% /LD StepThumb.cpp "!OUTABS!\step_core.obj" "!OUTABS!\thumb_cache.obj" "/Fe!OUTABS!\StepThumb.dll" /link /MACHINE:X64 || goto :fail
+rem ST_EXPORT 在 MSVC 下为空，四个导出必须由链接器声明（否则 DLL 无法被 COM 加载）
+set "DLLEXPORTS=/EXPORT:DllGetClassObject /EXPORT:DllCanUnloadNow /EXPORT:DllRegisterServer /EXPORT:DllUnregisterServer"
+cl %CLFLAGS% /LD StepThumb.cpp "!OUTABS!\step_core.obj" "!OUTABS!\thumb_cache.obj" "/Fe!OUTABS!\StepThumb.dll" /link /MACHINE:X64 %DLLEXPORTS% || goto :fail
 
 echo [4/12] mesh_io.obj + mesh_query.obj
 cl %CLFLAGS% /c mesh_io.cpp "/Fo!OUTABS!\mesh_io.obj" || goto :fail
@@ -61,7 +63,11 @@ echo [7/12] stepthumb-pregen.exe (background pre-generation, P5)
 cl %CLFLAGS% stepthumb-pregen.cpp "/Fe!OUTABS!\stepthumb-pregen.exe" /link /MACHINE:X64 || goto :fail
 
 echo [8/12] resources (embed DLL + CLI)
-rc /nologo "/I!OUTABS!" "/fo!OUTABS!\setup.res" setup.rc || goto :fail
+rem setup.rc 里的资源路径是相对 rc 文件所在目录解析的，所以把它复制到产物目录再编，
+rem 这样无论 OUT 是 . 还是 msvc 都能内嵌到本次刚构建的二进制。
+copy /y setup.rc "!OUTABS!\setup_gen.rc" >nul || goto :fail
+rc /nologo "/fo!OUTABS!\setup.res" "!OUTABS!\setup_gen.rc" || goto :fail
+del /q "!OUTABS!\setup_gen.rc" >nul 2>&1
 
 echo [9/12] StepThumbSetup.exe (UAC via /MANIFESTUAC)
 cl %CLFLAGS% Setup.cpp "!OUTABS!\setup.res" "/Fe!OUTABS!\StepThumbSetup.exe" /link /MACHINE:X64 || goto :fail

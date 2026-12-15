@@ -21,7 +21,7 @@ OCCT_LIBS="TKDESTEP.lib TKXSBase.lib TKDE.lib TKMesh.lib TKBRep.lib TKTopAlgo.li
 echo "[1/3] StepThumb.dll (MSVC + OCCT)"
 $CL ../StepThumb.cpp ../step_core.cpp ../step_occt.cpp ../thumb_cache.cpp \
     //LD //Fe:StepThumb.dll \
-    //link $OCCT_LIBS ole32.lib user32.lib gdi32.lib shlwapi.lib shell32.lib advapi32.lib propsys.lib //EXPORT:DllGetClassObject //EXPORT:DllCanUnloadNow \
+    //link $OCCT_LIBS ole32.lib user32.lib gdi32.lib shlwapi.lib shell32.lib advapi32.lib propsys.lib //EXPORT:DllGetClassObject //EXPORT:DllCanUnloadNow //EXPORT:DllRegisterServer //EXPORT:DllUnregisterServer \
     > dll.log 2>&1 || { tail -25 dll.log; exit 1; }
 grep -E "warning C|error" dll.log | head -5 || true
 
